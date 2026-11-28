@@ -26,6 +26,10 @@ export type Movement = {
   price?: number
   store?: string
   note?: string
+  /** 在庫ゼロから買った日を周期の開始にする */
+  cycleStart?: boolean
+  /** 実際に使い切った日（消費量ではなく周期の終了） */
+  runout?: boolean
 }
 
 export type AppData = {
@@ -42,12 +46,64 @@ export const emptyData = (): AppData => ({ version: 2, items: [], movements: [],
 export const todayISO = () => new Date().toLocaleDateString('sv-SE')
 export const formatNumber = (number: number) => new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 2 }).format(number)
 export const formatYen = (number: number) => new Intl.NumberFormat('ja-JP', { style: 'currency', currency: 'JPY', maximumFractionDigits: 0 }).format(number)
+export const isProductBarcode = (value: string) => /^(?:\d{8}|\d{12,14})$/.test(value)
+
+export function createMovement(item: Item, kind: Movement['kind'], amount: number, date: string, id: string, price?: number, store?: string): Movement {
+  const movement: Movement = {
+    id, itemId: item.id, kind, quantity: kind === 'adjust' ? amount - item.quantity : amount, date,
+    ...(kind === 'purchase' && item.quantity === 0 ? { cycleStart: true } : {}),
+    ...(kind === 'consume' && item.quantity > 0 && amount === item.quantity ? { runout: true } : {}),
+    ...(price !== undefined ? { price } : {}),
+    ...(store?.trim() ? { store: store.trim() } : {}),
+  }
+  return movement
+}
+
+export type ConsumptionCycle = { startDate: string; endDate: string; quantity: number; days: number }
+
+/**
+ * 在庫ゼロから始まった購入→使い切りを完成した周期とみなす。
+ * 途中で追加購入した量は含める。棚卸し調整が挟まる周期は推定から除外する。
+ * 同日操作は保存配列が「新しいイベントほど先頭」であることを前提に並べ直す。
+ */
+export function completedCycles(itemId: string, movements: Movement[], today = todayISO()): ConsumptionCycle[] {
+  const ordered = movements.map((movement, index) => ({ movement, index }))
+    .filter(({ movement }) => movement.itemId === itemId && movement.date <= today)
+    .sort((a, b) => a.movement.date.localeCompare(b.movement.date) || b.index - a.index)
+  const completed: ConsumptionCycle[] = []
+  let active: { startDate: string; quantity: number; invalid: boolean } | null = null
+  for (const { movement } of ordered) {
+    if (movement.kind === 'purchase') {
+      if (movement.cycleStart) active = { startDate: movement.date, quantity: movement.quantity, invalid: false }
+      else if (active) active.quantity += movement.quantity
+    } else if (movement.kind === 'adjust' && active) {
+      active.invalid = true
+    } else if (movement.kind === 'consume' && movement.runout) {
+      if (active && !active.invalid && active.quantity > 0) {
+        const days = Math.round((Date.parse(`${movement.date}T00:00:00Z`) - Date.parse(`${active.startDate}T00:00:00Z`)) / 86400000) + 1
+        if (days > 0) completed.push({ startDate: active.startDate, endDate: movement.date, quantity: active.quantity, days })
+      }
+      active = null
+    }
+  }
+  return completed
+}
+
+export function cycleStats(itemId: string, movements: Movement[], today = todayISO()) {
+  const cycles = completedCycles(itemId, movements, today).slice(-3)
+  if (!cycles.length) return null
+  const totalDays = cycles.reduce((sum, cycle) => sum + cycle.days, 0)
+  const totalQuantity = cycles.reduce((sum, cycle) => sum + cycle.quantity, 0)
+  return { count: cycles.length, averageDays: totalDays / cycles.length, dailyRate: totalQuantity / totalDays, lastRunout: cycles[cycles.length - 1].endDate }
+}
 
 export function usageRate(item: Item, movements: Movement[], today = todayISO()) {
+  const learned = cycleStats(item.id, movements, today)
+  if (learned) return { rate: learned.dailyRate, source: '使い切り実績' as const }
   const date = new Date(`${today}T00:00:00`)
   const history = movements.filter((m) => {
     const elapsed = Math.round((date.getTime() - new Date(`${m.date}T00:00:00`).getTime()) / 86400000)
-    return m.itemId === item.id && m.kind === 'consume' && elapsed >= 0 && elapsed < 30
+    return m.itemId === item.id && m.kind === 'consume' && !m.runout && elapsed >= 0 && elapsed < 30
   })
   const first = history.reduce((earliest, m) => m.date < earliest ? m.date : earliest, today)
   const span = Math.round((date.getTime() - new Date(`${first}T00:00:00`).getTime()) / 86400000) + 1
@@ -128,7 +184,9 @@ function isValidShape(value: unknown, version: 1 | 2): boolean {
     const x = m as Record<string, unknown>
     return string(x.id) && string(x.itemId) && ['purchase', 'consume', 'adjust'].includes(x.kind as string) &&
       typeof x.quantity === 'number' && Number.isFinite(x.quantity) && string(x.date) && /^\d{4}-\d{2}-\d{2}$/.test(x.date as string) &&
-      (x.kind === 'adjust' || x.quantity >= 0) && (x.price === undefined || finitePositive(x.price)) && (x.store === undefined || string(x.store)) && (x.note === undefined || string(x.note))
+      (x.kind === 'adjust' || x.quantity >= 0) && (x.price === undefined || finitePositive(x.price)) && (x.store === undefined || string(x.store)) && (x.note === undefined || string(x.note)) &&
+      (x.cycleStart === undefined || (x.kind === 'purchase' && x.cycleStart === true)) &&
+      (x.runout === undefined || (x.kind === 'consume' && x.runout === true))
   })
   return itemsValid && movementsValid && data.checked.every(string) && data.planned.every(string) &&
     new Set((data.items as Item[]).map((i) => i.id)).size === data.items.length

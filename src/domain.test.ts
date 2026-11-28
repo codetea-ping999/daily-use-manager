@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyStocktake, demoData, emptyData, expiryStatus, isValidData, itemForecast, migrateData, purchasePrice, recordMovement, usageRate, type Item, type Movement } from './domain'
+import { applyStocktake, completedCycles, createMovement, cycleStats, demoData, emptyData, expiryStatus, isProductBarcode, isValidData, itemForecast, migrateData, purchasePrice, recordMovement, usageRate, type Item, type Movement } from './domain'
 
 const item: Item = {
   id: 'a', name: '洗剤', category: '洗濯・掃除', unit: 'mL', quantity: 350,
@@ -97,5 +97,71 @@ describe('他の在庫ツールを参考にした追加機能', () => {
     ]
     expect(purchasePrice('a', records)).toMatchObject({ last: { price: 600, unitPrice: 1.5, store: 'A店' }, best: { unitPrice: 0.8, store: 'B店' } })
     expect(purchasePrice('missing', records)).toBeNull()
+  })
+})
+
+describe('使い切り周期の学習', () => {
+  const buy = (id: string, date: string, quantity: number, cycleStart?: boolean): Movement => ({ id, itemId: 'a', kind: 'purchase', date, quantity, ...(cycleStart ? { cycleStart: true } : {}) })
+  const finish = (id: string, date: string, quantity: number): Movement => ({ id, itemId: 'a', kind: 'consume', date, quantity, runout: true })
+
+  it('在庫ゼロで購入した日から使い切りまでの期間を学ぶ', () => {
+    const history = [finish('end', '2026-11-20', 100), buy('start', '2026-11-01', 300, true)]
+    expect(completedCycles('a', history, '2026-11-29')).toEqual([{ startDate: '2026-11-01', endDate: '2026-11-20', quantity: 300, days: 20 }])
+    expect(cycleStats('a', history, '2026-11-29')).toMatchObject({ count: 1, averageDays: 20, dailyRate: 15, lastRunout: '2026-11-20' })
+    expect(usageRate(item, history, '2026-11-29')).toEqual({ rate: 15, source: '使い切り実績' })
+  })
+
+  it('途中で買い足した数量も含め、複数周期の加重平均を使う', () => {
+    const history = [
+      finish('end-2', '2026-11-20', 250), buy('extra-2', '2026-11-17', 100),
+      buy('start-2', '2026-11-11', 100, true),
+      finish('end-1', '2026-11-10', 200), buy('start-1', '2026-11-01', 200, true),
+    ]
+    expect(completedCycles('a', history, '2026-11-29')).toHaveLength(2)
+    expect(cycleStats('a', history, '2026-11-29')).toMatchObject({ count: 2, averageDays: 10, dailyRate: 20 })
+    expect(itemForecast(item, history, '2026-11-29').daysLeft).toBe(17)
+  })
+
+  it('棚卸し調整が入った周期と開始が不明な使い切りは学習しない', () => {
+    const history: Movement[] = [
+      finish('end', '2026-11-20', 200),
+      { id: 'adjust', itemId: 'a', kind: 'adjust', date: '2026-11-12', quantity: -10 },
+      buy('start', '2026-11-01', 200, true),
+    ]
+    expect(cycleStats('a', history, '2026-11-29')).toBeNull()
+    expect(cycleStats('a', [finish('only-end', '2026-11-20', 300)], '2026-11-29')).toBeNull()
+  })
+
+  it('使い切りをその日の大量消費と誤認せず、未来の記録も使わない', () => {
+    const history: Movement[] = [
+      finish('end-1', '2026-11-25', 350),
+      { id: 'normal', itemId: 'a', kind: 'consume', date: '2026-11-24', quantity: 5 },
+      buy('future', '2026-12-01', 350, true),
+    ]
+    expect(usageRate(item, history, '2026-11-29')).toEqual({ rate: 25, source: '目安' })
+    expect(completedCycles('a', history, '2026-11-29')).toHaveLength(0)
+  })
+
+  it('周期フラグは対応する操作だけに許可する', () => {
+    expect(isValidData({ ...emptyData(), movements: [buy('a', '2026-11-01', 10, true), finish('b', '2026-11-20', 10)] })).toBe(true)
+    expect(isValidData({ ...emptyData(), movements: [{ ...buy('c', '2026-11-20', 10), runout: true }] })).toBe(false)
+    expect(isValidData({ ...emptyData(), movements: [{ ...finish('d', '2026-11-20', 10), cycleStart: true }] })).toBe(false)
+  })
+  it('操作履歴作成時にゼロからの購入と使い切りを自動判定する', () => {
+    expect(createMovement({ ...item, quantity: 0 }, 'purchase', 500, '2026-11-29', 'start').cycleStart).toBe(true)
+    expect(createMovement(item, 'purchase', 500, '2026-11-29', 'top-up').cycleStart).toBeUndefined()
+    expect(createMovement(item, 'consume', 350, '2026-11-29', 'end').runout).toBe(true)
+    expect(createMovement(item, 'consume', 20, '2026-11-29', 'partial').runout).toBeUndefined()
+    expect(createMovement(item, 'adjust', 0, '2026-11-29', 'stocktake').runout).toBeUndefined()
+  })
+
+  it('カメラ読取結果はJAN・EAN・UPCなどの長さだけを受け付ける', () => {
+    expect(isProductBarcode('4901234567894')).toBe(true)
+    expect(isProductBarcode('12345678')).toBe(true)
+    expect(isProductBarcode('012345678901')).toBe(true)
+    expect(isProductBarcode('12345678901234')).toBe(true)
+    expect(isProductBarcode('12345')).toBe(false)
+    expect(isProductBarcode('https://example.com')).toBe(false)
+    expect(isProductBarcode('49012A4567894')).toBe(false)
   })
 })
