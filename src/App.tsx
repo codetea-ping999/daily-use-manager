@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity, AlertCircle, ArrowDownRight, ArrowRight, ArrowUpRight, BarChart3, Check,
-  CheckCircle2, ChevronDown, CircleHelp, ClipboardList, Download, Droplets, Edit3,
-  FileUp, Home, Menu, MoreHorizontal, Package, Plus, Search, Settings, ShoppingBag,
-  ShoppingCart, Sparkles, Trash2, TrendingDown, X,
+  CalendarDays, CheckCircle2, ChevronDown, CircleHelp, ClipboardCheck, ClipboardList,
+  Download, Droplets, Edit3, FileUp, Home, MapPin, Menu, MoreHorizontal, Package,
+  Plus, Search, Settings, ShoppingBag, ShoppingCart, Sparkles, Trash2, TrendingDown, X,
 } from 'lucide-react'
 import {
-  CATEGORIES, demoData, emptyData, formatNumber, formatYen, isValidData, itemForecast,
-  recordMovement, STORAGE_KEY, todayISO, type AppData, type Category, type Item, type Movement,
+  applyStocktake, CATEGORIES, demoData, emptyData, expiryStatus, formatNumber, formatYen,
+  itemForecast, LEGACY_STORAGE_KEY, migrateData, purchasePrice, recordMovement, STORAGE_KEY,
+  todayISO, type AppData, type Category, type Item, type Movement,
 } from './domain'
 
 type Page = 'overview' | 'inventory' | 'shopping' | 'history' | 'settings'
@@ -30,17 +31,21 @@ const categoryTint: Record<Category, string> = {
 }
 const defaultDraft = (): ItemDraft => ({
   name: '', category: '洗濯・掃除', unit: '個', quantity: 1, reorderAt: 1,
-  dailyUse: 0, buyQuantity: 1, memo: '',
+  dailyUse: 0, buyQuantity: 1, location: '', barcode: '', expiryDate: '', memo: '',
 })
 const createId = () => globalThis.crypto?.randomUUID?.() ?? `id-${Date.now()}-${Math.random().toString(36).slice(2)}`
 
 function readData(): AppData {
-  try {
-    const stored = localStorage.getItem(STORAGE_KEY)
-    if (!stored) return emptyData()
-    const parsed: unknown = JSON.parse(stored)
-    return isValidData(parsed) ? parsed : emptyData()
-  } catch { return emptyData() }
+  for (const key of [STORAGE_KEY, LEGACY_STORAGE_KEY]) {
+    try {
+      const stored = localStorage.getItem(key)
+      if (stored) {
+        const data = migrateData(JSON.parse(stored) as unknown)
+        if (data) return data
+      }
+    } catch { /* 壊れた保存値があっても別バージョンを試す */ }
+  }
+  return emptyData()
 }
 
 function labelForMovement(m: Movement) {
@@ -59,12 +64,13 @@ function ItemTile({ item, movements, onLog, onEdit, onPlan, planned }: {
   onEdit: (item: Item) => void; onPlan: (id: string) => void; planned: boolean
 }) {
   const f = itemForecast(item, movements)
+  const expiry = expiryStatus(item)
   const fill = item.quantity === 0 ? 0 : Math.min(100, Math.round(item.quantity / Math.max(item.reorderAt * 3, item.quantity, 1) * 100))
   return <div className="item-tile">
     <div className={`product-emoji ${categoryTint[item.category]}`}>{categoryIcon[item.category]}</div>
     <div className="item-main">
-      <div className="item-heading"><h3>{item.name}</h3><StatusPill item={item} movements={movements} /></div>
-      <div className="item-sub">{item.category}<span className="dot-separator">·</span>{item.memo || 'メモなし'}</div>
+      <div className="item-heading"><h3>{item.name}</h3><StatusPill item={item} movements={movements} />{expiry.status === 'expired' && <span className="status status-danger"><CalendarDays size={11} />期限切れ</span>}{expiry.status === 'soon' && <span className="status status-warning"><CalendarDays size={11} />期限まで{expiry.days}日</span>}</div>
+      <div className="item-sub">{item.category}{item.location && <><span className="dot-separator">·</span><MapPin size={11} className="inline-icon" /> {item.location}</>}<span className="dot-separator">·</span>{item.memo || 'メモなし'}</div>
       <div className="stock-meter"><div className={`stock-fill ${f.urgent ? 'low' : ''}`} style={{ width: `${fill}%` }} /></div>
       <div className="item-footer"><span>補充ライン {formatNumber(item.reorderAt)} {item.unit}</span><span>{f.rate > 0 ? `${formatNumber(f.rate)} ${item.unit}/日（${f.source}） · 約${f.daysLeft}日分` : '消費ペース未設定'}</span></div>
     </div>
@@ -79,12 +85,13 @@ function ItemTile({ item, movements, onLog, onEdit, onPlan, planned }: {
   </div>
 }
 
-function ItemModal({ initial, onClose, onSave, onDelete }: {
-  initial: Item | null; onClose: () => void; onSave: (draft: ItemDraft) => void; onDelete: (item: Item) => void
+function ItemModal({ initial, usedBarcodes, onClose, onSave, onDelete }: {
+  initial: Item | null; usedBarcodes: string[]; onClose: () => void; onSave: (draft: ItemDraft) => void; onDelete: (item: Item) => void
 }) {
   const [draft, setDraft] = useState<ItemDraft>(() => initial ? {
     name: initial.name, category: initial.category, unit: initial.unit, quantity: initial.quantity,
-    reorderAt: initial.reorderAt, dailyUse: initial.dailyUse, buyQuantity: initial.buyQuantity, memo: initial.memo,
+    reorderAt: initial.reorderAt, dailyUse: initial.dailyUse, buyQuantity: initial.buyQuantity,
+    location: initial.location, barcode: initial.barcode, expiryDate: initial.expiryDate, memo: initial.memo,
   } : defaultDraft())
   const [error, setError] = useState('')
   const set = <K extends keyof ItemDraft>(key: K, value: ItemDraft[K]) => setDraft((d) => ({ ...d, [key]: value }))
@@ -93,7 +100,8 @@ function ItemModal({ initial, onClose, onSave, onDelete }: {
       e.preventDefault()
       if (!draft.name.trim() || !draft.unit.trim()) return setError('商品名と単位を入力してください')
       if ([draft.quantity, draft.reorderAt, draft.dailyUse, draft.buyQuantity].some((n) => !Number.isFinite(n) || n < 0)) return setError('数量には0以上の数値を入力してください')
-      onSave({ ...draft, name: draft.name.trim(), unit: draft.unit.trim() })
+      if (draft.barcode.trim() && usedBarcodes.includes(draft.barcode.trim())) return setError('このバーコードは別の商品に登録されています')
+      onSave({ ...draft, name: draft.name.trim(), unit: draft.unit.trim(), location: draft.location.trim(), barcode: draft.barcode.trim() })
     }}>
       <div className="modal-head"><div><div className="eyebrow">ITEM DETAILS</div><h2>{initial ? '日用品を編集' : '新しい日用品を登録'}</h2></div><button type="button" className="icon-btn" onClick={onClose} aria-label="閉じる"><X size={20} /></button></div>
       <div className="form-field"><label htmlFor="item-name">商品名 <span className="required">*</span></label><input id="item-name" autoFocus maxLength={80} value={draft.name} onChange={(e) => set('name', e.target.value)} placeholder="例：液体洗濯洗剤" required /></div>
@@ -105,6 +113,9 @@ function ItemModal({ initial, onClose, onSave, onDelete }: {
       <div className="form-two"><div className="form-field"><label htmlFor="item-daily">1日あたりの使用目安</label><input id="item-daily" type="number" min="0" step="any" value={draft.dailyUse} onChange={(e) => set('dailyUse', Number(e.target.value))} /></div>
         <div className="form-field"><label htmlFor="item-buy">通常の購入量</label><input id="item-buy" type="number" min="0" step="any" value={draft.buyQuantity} onChange={(e) => set('buyQuantity', Number(e.target.value))} /></div></div>
       <p className="form-hint">使用履歴が十分に貯まるまでは、1日の目安から残日数を計算します。</p>
+      <div className="form-two"><div className="form-field"><label htmlFor="item-location">保管場所（任意）</label><input id="item-location" maxLength={60} value={draft.location} onChange={(e) => set('location', e.target.value)} placeholder="洗面所・玄関・収納など" /></div>
+        <div className="form-field"><label htmlFor="item-barcode">バーコード / JAN（任意）</label><input id="item-barcode" maxLength={64} value={draft.barcode} onChange={(e) => set('barcode', e.target.value)} placeholder="商品コードを入力" inputMode="numeric" /></div></div>
+      <div className="form-field"><label htmlFor="item-expiry">最も近い使用期限（任意）</label><input id="item-expiry" type="date" value={draft.expiryDate} onChange={(e) => set('expiryDate', e.target.value)} /><p className="form-hint field-hint">複数のロットを管理する場合は最も近い期限を入力してください。ロット別在庫は未対応です。</p></div>
       <div className="form-field"><label htmlFor="item-memo">メモ</label><textarea id="item-memo" rows={2} maxLength={250} value={draft.memo} onChange={(e) => set('memo', e.target.value)} placeholder="型番・お気に入りの銘柄など" /></div>
       {error && <p role="alert" className="form-error">{error}</p>}
       <div className="modal-footer">{initial && <button type="button" className="danger-link" onClick={() => onDelete(initial)}><Trash2 size={16} /> 削除</button>}<span className="push" /><button type="button" className="btn btn-secondary" onClick={onClose}>キャンセル</button><button type="submit" className="btn btn-primary"><Check size={17} /> 保存する</button></div>
@@ -112,8 +123,8 @@ function ItemModal({ initial, onClose, onSave, onDelete }: {
   </div>
 }
 
-function MovementModal({ item, kind: initialKind, onClose, onSave }: {
-  item: Item; kind: MovementKind; onClose: () => void; onSave: (kind: MovementKind, amount: number, date: string, price?: number, store?: string) => void
+function MovementModal({ item, movements, kind: initialKind, onClose, onSave }: {
+  item: Item; movements: Movement[]; kind: MovementKind; onClose: () => void; onSave: (kind: MovementKind, amount: number, date: string, price?: number, store?: string) => void
 }) {
   const [kind, setKind] = useState<MovementKind>(initialKind)
   const [amount, setAmount] = useState(String(initialKind === 'purchase' ? item.buyQuantity || 1 : 1))
@@ -121,6 +132,7 @@ function MovementModal({ item, kind: initialKind, onClose, onSave }: {
   const [price, setPrice] = useState('')
   const [store, setStore] = useState('')
   const [error, setError] = useState('')
+  const priceInfo = purchasePrice(item.id, movements)
   return <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
     <form className="modal-panel narrow" onSubmit={(e) => {
       e.preventDefault()
@@ -134,11 +146,33 @@ function MovementModal({ item, kind: initialKind, onClose, onSave }: {
       <div className="modal-head"><div><div className="eyebrow">STOCK ACTIVITY</div><h2>{item.name}</h2><p className="muted">現在の在庫：{formatNumber(item.quantity)} {item.unit}</p></div><button type="button" className="icon-btn" onClick={onClose} aria-label="閉じる"><X size={20} /></button></div>
       <div className="segmented">{([['consume', '使った'], ['purchase', '買った'], ['adjust', '在庫調整']] as const).map(([id, label]) => <button type="button" className={kind === id ? 'selected' : ''} key={id} onClick={() => { setKind(id); setAmount(String(id === 'adjust' ? item.quantity : id === 'purchase' ? item.buyQuantity || 1 : 1)); setError('') }}>{label}</button>)}</div>
       <div className="form-field"><label htmlFor="movement-amount">{kind === 'adjust' ? '調整後の在庫数' : kind === 'purchase' ? '購入数量' : '使用数量'}（{item.unit}）</label><input id="movement-amount" type="number" min="0" step="any" autoFocus required value={amount} onChange={(e) => setAmount(e.target.value)} /></div>
+      {kind === 'consume' && item.quantity > 0 && <div className="quick-amounts"><span>かんたん入力</span><button type="button" onClick={() => setAmount('1')}>1 {item.unit}</button>{item.dailyUse > 0 && <button type="button" onClick={() => setAmount(String(Math.min(item.dailyUse, item.quantity)))}>いつもの量</button>}<button type="button" onClick={() => setAmount(String(item.quantity))}>使い切った</button></div>}
       <div className="form-field"><label htmlFor="movement-date">日付</label><input id="movement-date" type="date" max={todayISO()} required value={date} onChange={(e) => setDate(e.target.value)} /></div>
       {kind === 'purchase' && <div className="form-two"><div className="form-field"><label htmlFor="movement-price">購入金額（円・任意）</label><input id="movement-price" type="number" min="0" step="1" placeholder="例：598" value={price} onChange={(e) => setPrice(e.target.value)} /></div><div className="form-field"><label htmlFor="movement-store">購入店（任意）</label><input id="movement-store" maxLength={80} placeholder="店舗名" value={store} onChange={(e) => setStore(e.target.value)} /></div></div>}
+      {kind === 'purchase' && priceInfo && <div className="price-reference"><strong>前回の購入：{formatYen(priceInfo.last.price)}</strong><span>{formatNumber(priceInfo.last.quantity)} {item.unit} · 単価 {formatNumber(priceInfo.last.unitPrice)}円/{item.unit}{priceInfo.last.store ? ` · ${priceInfo.last.store}` : ''}</span></div>}
       {kind === 'adjust' && <p className="form-hint">実際の数を入力すると、その値に在庫を合わせます。差分は履歴に残ります。</p>}
       {error && <p role="alert" className="form-error">{error}</p>}
       <div className="modal-footer"><button type="button" className="btn btn-secondary" onClick={onClose}>キャンセル</button><button type="submit" className="btn btn-primary">記録する <ArrowRight size={17} /></button></div>
+    </form>
+  </div>
+}
+
+function StocktakeModal({ items, onClose, onSave }: {
+  items: Item[]; onClose: () => void; onSave: (quantities: Record<string, number>) => void
+}) {
+  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(items.map((i) => [i.id, String(i.quantity)])))
+  const [error, setError] = useState('')
+  const changed = items.filter((item) => values[item.id]?.trim() !== '' && Number(values[item.id]) !== item.quantity).length
+  return <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
+    <form className="modal-panel stocktake-panel" onSubmit={(e) => {
+      e.preventDefault()
+      if (items.some((i) => values[i.id]?.trim() === '' || !Number.isFinite(Number(values[i.id])) || Number(values[i.id]) < 0)) return setError('数量は0以上の数値で入力してください')
+      onSave(Object.fromEntries(items.map((i) => [i.id, Number(values[i.id])])))
+    }}>
+      <div className="modal-head"><div><div className="eyebrow">QUICK STOCKTAKE</div><h2>まとめて棚卸し</h2><p className="muted">実際の数に合わせて、変更分だけ履歴に記録します。</p></div><button type="button" className="icon-btn" onClick={onClose} aria-label="閉じる"><X size={20} /></button></div>
+      <div className="stocktake-list">{items.map((item) => <label key={item.id} className="stocktake-row"><span className={`tiny-emoji ${categoryTint[item.category]}`}>{categoryIcon[item.category]}</span><span className="stocktake-name"><strong>{item.name}</strong><small>{item.location || item.category}</small></span><span className="stocktake-old">現在 {formatNumber(item.quantity)}</span><input aria-label={`${item.name}の棚卸し数量`} type="number" min="0" step="any" required value={values[item.id] ?? ''} onChange={(e) => setValues((old) => ({ ...old, [item.id]: e.target.value }))} /><small>{item.unit}</small></label>)}</div>
+      {error && <p role="alert" className="form-error">{error}</p>}
+      <div className="modal-footer"><span className="stocktake-count">変更予定：{changed}点</span><span className="push" /><button type="button" className="btn btn-secondary" onClick={onClose}>キャンセル</button><button type="submit" className="btn btn-primary" disabled={!changed}><ClipboardCheck size={16} /> 変更を記録</button></div>
     </form>
   </div>
 }
@@ -148,9 +182,11 @@ export default function App() {
   const [page, setPage] = useState<Page>('overview')
   const [search, setSearch] = useState('')
   const [category, setCategory] = useState('すべて')
+  const [location, setLocation] = useState('すべて')
   const [sort, setSort] = useState('priority')
   const [itemModal, setItemModal] = useState<Item | 'new' | undefined>()
   const [movementModal, setMovementModal] = useState<{ item: Item; kind: MovementKind } | null>(null)
+  const [stocktakeOpen, setStocktakeOpen] = useState(false)
   const [message, setMessage] = useState('')
   const [mobileMenu, setMobileMenu] = useState(false)
   const uploadRef = useRef<HTMLInputElement>(null)
@@ -161,25 +197,35 @@ export default function App() {
   const metrics = useMemo(() => {
     const urgent = data.items.filter((i) => itemForecast(i, data.movements).urgent)
     const shopping = data.items.filter((i) => itemForecast(i, data.movements).urgent || data.planned.includes(i.id))
+    const expiring = data.items.filter((i) => ['expired', 'soon'].includes(expiryStatus(i).status))
+    const alerts = [
+      ...urgent.map((item) => ({ item, kind: 'stock' as const })),
+      ...expiring.filter((i) => !urgent.some((u) => u.id === i.id)).map((item) => ({ item, kind: 'expiry' as const })),
+    ]
+    const priceEstimates = shopping.map((i) => {
+      const price = purchasePrice(i.id, data.movements)
+      return price && i.buyQuantity > 0 ? price.last.unitPrice * i.buyQuantity : null
+    }).filter((n): n is number => n !== null)
     const thirtyDaysAgo = new Date(); thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 29)
     const cutoff = thirtyDaysAgo.toLocaleDateString('sv-SE')
     const spent = data.movements.filter((m) => m.kind === 'purchase' && m.date >= cutoff).reduce((sum, m) => sum + (m.price ?? 0), 0)
     const loggedPurchases = data.movements.filter((m) => m.kind === 'purchase' && m.date >= cutoff && m.price !== undefined).length
-    return { urgent, shopping, spent, loggedPurchases }
+    return { urgent, shopping, expiring, alerts, spent, loggedPurchases, priceEstimates, estimatedSpend: priceEstimates.reduce((sum, price) => sum + price, 0) }
   }, [data])
   const isDemo = data.items.some((i) => i.id.startsWith('demo-'))
+  const locations = useMemo(() => [...new Set(data.items.map((i) => i.location).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ja')), [data.items])
   const filtered = useMemo(() => {
     const query = search.trim().toLocaleLowerCase('ja-JP')
-    return data.items.filter((i) => (category === 'すべて' || i.category === category) && (!query || `${i.name} ${i.category} ${i.memo}`.toLocaleLowerCase('ja-JP').includes(query))).sort((a, b) => {
+    return data.items.filter((i) => (category === 'すべて' || i.category === category) && (location === 'すべて' || i.location === location) && (!query || `${i.name} ${i.category} ${i.location} ${i.barcode} ${i.memo}`.toLocaleLowerCase('ja-JP').includes(query))).sort((a, b) => {
       if (sort === 'name') return a.name.localeCompare(b.name, 'ja')
       if (sort === 'recent') return b.updatedAt.localeCompare(a.updatedAt)
       const af = itemForecast(a, data.movements), bf = itemForecast(b, data.movements)
       return Number(bf.urgent) - Number(af.urgent) || (af.daysToReorder ?? Infinity) - (bf.daysToReorder ?? Infinity) || a.name.localeCompare(b.name, 'ja')
     })
-  }, [search, category, sort, data])
+  }, [search, category, location, sort, data])
 
   const update = (fn: (previous: AppData) => AppData) => setData(fn)
-  const setRoute = (next: Page) => { setPage(next); setMobileMenu(false); setSearch(''); setCategory('すべて') }
+  const setRoute = (next: Page) => { setPage(next); setMobileMenu(false); setSearch(''); setCategory('すべて'); setLocation('すべて') }
   const saveItem = (draft: ItemDraft) => {
     if (itemModal && itemModal !== 'new') {
       const id = itemModal.id
@@ -210,6 +256,14 @@ export default function App() {
   }
   const togglePlanned = (id: string) => update((d) => ({ ...d, planned: d.planned.includes(id) ? d.planned.filter((i) => i !== id) : [...d.planned, id] }))
   const toggleChecked = (id: string) => update((d) => ({ ...d, checked: d.checked.includes(id) ? d.checked.filter((i) => i !== id) : [...d.checked, id] }))
+  const saveStocktake = (quantities: Record<string, number>) => {
+    try {
+      const result = applyStocktake(data, quantities, todayISO(), createId)
+      setData(result.data)
+      setStocktakeOpen(false)
+      setMessage(`${result.changed}点の棚卸しを記録しました`)
+    } catch (error) { setMessage(error instanceof Error ? error.message : '棚卸しの記録に失敗しました') }
+  }
   const downloadBackup = () => {
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' })
     const url = URL.createObjectURL(blob)
@@ -221,8 +275,8 @@ export default function App() {
     if (!file) return
     try {
       if (file.size > 5_000_000) throw new Error('ファイルが大きすぎます（5MBまで）')
-      const imported: unknown = JSON.parse(await file.text())
-      if (!isValidData(imported)) throw new Error('対応していないバックアップ形式です')
+      const imported = migrateData(JSON.parse(await file.text()) as unknown)
+      if (!imported) throw new Error('対応していないバックアップ形式です')
       if (!window.confirm('現在のデータをバックアップの内容で上書きします。続行しますか？')) return
       setData(imported)
       setMessage('バックアップを読み込みました')
@@ -248,37 +302,39 @@ export default function App() {
 
         {page === 'overview' && <>
           <div className="page-heading"><div><div className="eyebrow">YOUR DAILY OVERVIEW</div><h1>おかえりなさい <span className="wave">✳</span></h1><p>今日のストック状況を、ひと目でチェックしましょう。</p></div><button className="btn btn-secondary heading-action" onClick={() => setRoute('inventory')}>在庫一覧を見る <ArrowRight size={17} /></button></div>
-          <div className="hero"><div className="hero-copy"><div className="hero-kicker"><Sparkles size={15} /> DAILY INSIGHT</div><h2>{metrics.urgent.length ? `そろそろ補充したいものが ${metrics.urgent.length} 点あります。` : '日用品のストック、いい感じです。'}</h2><p>{metrics.urgent.length ? '残量と消費ペースから、買い忘れそうなものをまとめました。' : '毎日のちょっとした記録が、買い物の安心につながります。'}</p><button onClick={() => setRoute(metrics.urgent.length ? 'shopping' : 'inventory')}> {metrics.urgent.length ? '買い物リストを確認' : 'ストックを確認'} <ArrowRight size={17} /></button></div><div className="hero-illustration" aria-hidden="true"><span className="bubble bubble-one" /><span className="bubble bubble-two" /><div className="hero-bag"><ShoppingBag size={90} strokeWidth={1.35} /><div className="hero-check"><Check size={23} /></div></div><div className="hero-spark spark-one">✦</div><div className="hero-spark spark-two">✳</div></div></div>
+          <div className="hero"><div className="hero-copy"><div className="hero-kicker"><Sparkles size={15} /> DAILY INSIGHT</div><h2>{metrics.urgent.length ? `そろそろ補充したいものが ${metrics.urgent.length} 点あります。` : metrics.expiring.length ? `期限が近いものが ${metrics.expiring.length} 点あります。` : '日用品のストック、いい感じです。'}</h2><p>{metrics.urgent.length ? '残量と消費ペースから、買い忘れそうなものをまとめました。' : metrics.expiring.length ? '商品の期限も確認して、無駄なく使い切りましょう。' : '毎日のちょっとした記録が、買い物の安心につながります。'}</p><button onClick={() => setRoute(metrics.urgent.length ? 'shopping' : 'inventory')}> {metrics.urgent.length ? '買い物リストを確認' : 'ストックを確認'} <ArrowRight size={17} /></button></div><div className="hero-illustration" aria-hidden="true"><span className="bubble bubble-one" /><span className="bubble bubble-two" /><div className="hero-bag"><ShoppingBag size={90} strokeWidth={1.35} /><div className="hero-check"><Check size={23} /></div></div><div className="hero-spark spark-one">✦</div><div className="hero-spark spark-two">✳</div></div></div>
           <div className="metric-grid"><div className="metric-card"><div className="metric-top"><span>登録アイテム</span><span className="metric-icon blue"><Package size={19} /></span></div><div className="metric-value">{data.items.length}<small> 点</small></div><div className="metric-note"><CheckCircle2 size={14} /> 管理している日用品</div></div>
             <div className="metric-card"><div className="metric-top"><span>補充が必要</span><span className="metric-icon coral"><AlertCircle size={19} /></span></div><div className="metric-value">{metrics.urgent.length}<small> 点</small></div><div className="metric-note">{metrics.urgent.length ? <><span className="pulse-dot" /> 買い忘れに注意</> : <><CheckCircle2 size={14} /> いまのところ安心</>}</div></div>
             <div className="metric-card"><div className="metric-top"><span>買い物リスト</span><span className="metric-icon purple"><ShoppingCart size={19} /></span></div><div className="metric-value">{metrics.shopping.length}<small> 点</small></div><div className="metric-note"><ClipboardList size={14} /> チェック済み {data.checked.filter((id) => metrics.shopping.some((i) => i.id === id)).length} 点</div></div>
             <div className="metric-card"><div className="metric-top"><span>直近30日の記録支出</span><span className="metric-icon green"><TrendingDown size={19} /></span></div><div className="metric-value money">{formatYen(metrics.spent)}</div><div className="metric-note"><Activity size={14} /> 金額入力あり {metrics.loggedPurchases} 件</div></div></div>
           <div className="dashboard-grid"><section className="surface section-stock"><div className="section-heading"><div><h2>在庫のチェック <span className="section-count">{data.items.length}</span></h2><p>補充が近いアイテムから表示しています</p></div><button className="plain-link" onClick={() => setRoute('inventory')}>すべて見る <ArrowRight size={16} /></button></div>
               {data.items.length ? <div className="stock-list">{[...data.items].sort((a, b) => Number(itemForecast(b, data.movements).urgent) - Number(itemForecast(a, data.movements).urgent)).slice(0, 4).map((item) => <ItemTile key={item.id} item={item} movements={data.movements} onLog={(i, k) => setMovementModal({ item: i, kind: k })} onEdit={setItemModal} planned={data.planned.includes(item.id)} onPlan={togglePlanned} />)}</div> : <EmptyState onSample={() => setData(demoData())} onAdd={() => setItemModal('new')} />}</section>
-            <aside className="side-stack"><section className="surface upcoming"><div className="section-heading compact"><div><h2>補充アラート</h2><p>これから必要になるもの</p></div><span className="alert-icon"><AlertCircle size={18} /></span></div>{metrics.urgent.length ? <div className="alert-list">{metrics.urgent.slice(0, 4).map((item) => { const f = itemForecast(item, data.movements); return <div key={item.id} className="alert-row"><span className={`tiny-emoji ${categoryTint[item.category]}`}>{categoryIcon[item.category]}</span><div><strong>{item.name}</strong><small>{f.empty ? '在庫がありません' : f.daysToReorder === 0 ? '補充ラインに到達' : `約${f.daysToReorder}日で補充ライン`}</small></div><button className="icon-btn" onClick={() => setMovementModal({ item, kind: 'purchase' })} aria-label={`${item.name}を補充`}><Plus size={18} /></button></div> })}</div> : <div className="nothing-alert"><CheckCircle2 size={29} /><p>補充が必要な商品はありません</p></div>}<button className="side-link" onClick={() => setRoute('shopping')}>買い物リストを開く <ArrowRight size={16} /></button></section>
+            <aside className="side-stack"><section className="surface upcoming"><div className="section-heading compact"><div><h2>補充・期限アラート</h2><p>確認しておきたいもの</p></div><span className="alert-icon"><AlertCircle size={18} /></span></div>{metrics.alerts.length ? <div className="alert-list">{metrics.alerts.slice(0, 4).map(({ item, kind }) => { const f = itemForecast(item, data.movements); const expiry = expiryStatus(item); return <div key={item.id} className="alert-row"><span className={`tiny-emoji ${categoryTint[item.category]}`}>{categoryIcon[item.category]}</span><div><strong>{item.name}</strong><small>{kind === 'expiry' ? (expiry.status === 'expired' ? '期限切れ' : `期限まであと${expiry.days}日`) : f.empty ? '在庫がありません' : f.daysToReorder === 0 ? '補充ラインに到達' : `約${f.daysToReorder}日で補充ライン`}</small></div><button className="icon-btn" onClick={() => kind === 'stock' ? setMovementModal({ item, kind: 'purchase' }) : setItemModal(item)} aria-label={kind === 'stock' ? `${item.name}を補充` : `${item.name}の期限を編集`}>{kind === 'stock' ? <Plus size={18} /> : <CalendarDays size={17} />}</button></div> })}</div> : <div className="nothing-alert"><CheckCircle2 size={29} /><p>確認が必要な商品はありません</p></div>}<button className="side-link" onClick={() => setRoute('shopping')}>買い物リストを開く <ArrowRight size={16} /></button></section>
               <section className="quick-card"><div className="quick-visual"><Droplets size={25} /></div><h3>記録は、簡単に。</h3><p>使った量を少しずつ入力すると、補充時期の予測があなたの生活に近づきます。</p><button onClick={() => setRoute('inventory')}>使用量を記録する <ArrowRight size={16} /></button></section></aside></div>
         </>}
 
-        {page === 'inventory' && <><PageHeading eyebrow="YOUR INVENTORY" title="日用品・在庫管理" subtitle="家にあるものを把握して、買いすぎと買い忘れを防ぎましょう。" action={<button className="btn btn-primary" onClick={() => setItemModal('new')}><Plus size={17} /> 商品を登録</button>} />
-          <div className="inventory-toolbar"><div className="search-box"><Search size={18} /><input aria-label="日用品を検索" placeholder="商品名・メモを検索..." value={search} onChange={(e) => setSearch(e.target.value)} /></div><label className="select-wrap"><span className="sr-only">カテゴリ</span><select value={category} onChange={(e) => setCategory(e.target.value)}><option>すべて</option>{CATEGORIES.map((c) => <option key={c}>{c}</option>)}</select><ChevronDown size={16} /></label><label className="select-wrap"><span className="sr-only">並び順</span><select value={sort} onChange={(e) => setSort(e.target.value)}><option value="priority">補充優先順</option><option value="name">名前順</option><option value="recent">更新順</option></select><ChevronDown size={16} /></label></div>
+        {page === 'inventory' && <><PageHeading eyebrow="YOUR INVENTORY" title="日用品・在庫管理" subtitle="家にあるものを把握して、買いすぎと買い忘れを防ぎましょう。" action={<div className="heading-actions"><button className="btn btn-secondary" disabled={!data.items.length} onClick={() => setStocktakeOpen(true)}><ClipboardCheck size={17} /> まとめて棚卸し</button><button className="btn btn-primary" onClick={() => setItemModal('new')}><Plus size={17} /> 商品を登録</button></div>} />
+          {metrics.expiring.length > 0 && <div className="expiry-notice"><CalendarDays size={18} /> <strong>使用期限を確認：</strong> 期限切れ・30日以内の商品が {metrics.expiring.length} 点あります。</div>}
+          <div className="inventory-toolbar"><div className="search-box"><Search size={18} /><input aria-label="日用品を検索" placeholder="商品名・バーコード・保管場所を検索..." value={search} onChange={(e) => setSearch(e.target.value)} /></div><label className="select-wrap"><span className="sr-only">カテゴリ</span><select value={category} onChange={(e) => setCategory(e.target.value)}><option>すべて</option>{CATEGORIES.map((c) => <option key={c}>{c}</option>)}</select><ChevronDown size={16} /></label><label className="select-wrap"><span className="sr-only">保管場所</span><select value={location} onChange={(e) => setLocation(e.target.value)}><option>すべて</option>{locations.map((loc) => <option key={loc}>{loc}</option>)}</select><ChevronDown size={16} /></label><label className="select-wrap"><span className="sr-only">並び順</span><select value={sort} onChange={(e) => setSort(e.target.value)}><option value="priority">補充優先順</option><option value="name">名前順</option><option value="recent">更新順</option></select><ChevronDown size={16} /></label></div>
           <section className="surface full-list"><div className="section-heading"><div><h2>アイテム一覧 <span className="section-count">{filtered.length}</span></h2><p>使用・補充を記録すると在庫数が更新されます</p></div></div>{filtered.length ? <div className="stock-list">{filtered.map((item) => <ItemTile key={item.id} item={item} movements={data.movements} onLog={(i, k) => setMovementModal({ item: i, kind: k })} onEdit={setItemModal} planned={data.planned.includes(item.id)} onPlan={togglePlanned} />)}</div> : data.items.length ? <div className="empty-mini">条件に合うアイテムが見つかりませんでした。</div> : <EmptyState onSample={() => setData(demoData())} onAdd={() => setItemModal('new')} />}</section></>}
 
         {page === 'shopping' && <><PageHeading eyebrow="SHOPPING LIST" title="買い物リスト" subtitle="足りなくなる日用品をまとめて、効率よくお買い物。" />
           <div className="shopping-layout"><section className="surface shopping-panel"><div className="section-heading"><div><h2>買い足したいもの <span className="section-count">{metrics.shopping.length}</span></h2><p>補充アラートの商品は自動でリストに入ります</p></div></div>
-            {metrics.shopping.length ? <div className="shopping-items">{metrics.shopping.map((item) => { const f = itemForecast(item, data.movements); const checked = data.checked.includes(item.id); return <div key={item.id} className={`shopping-row ${checked ? 'done' : ''}`}><button className={`shop-checkbox ${checked ? 'checked' : ''}`} onClick={() => toggleChecked(item.id)} aria-label={`${item.name}を${checked ? '未チェック' : 'チェック'}にする`} aria-pressed={checked}>{checked && <Check size={16} />}</button><span className={`tiny-emoji ${categoryTint[item.category]}`}>{categoryIcon[item.category]}</span><div className="shopping-info"><strong>{item.name}</strong><small>{item.buyQuantity ? `購入目安 ${formatNumber(item.buyQuantity)} ${item.unit}` : '購入数量未設定'} · 在庫 {formatNumber(item.quantity)} {item.unit}</small></div>{f.urgent && <span className="shopping-priority">要補充</span>}<button className="small-outline" onClick={() => setMovementModal({ item, kind: 'purchase' })}>購入記録 <ArrowUpRight size={14} /></button></div> })}</div> : <div className="empty-mini spacious"><CheckCircle2 size={35} /><h3>買い物リストは空です</h3><p>商品一覧から手動で追加したり、補充ラインを設定したりできます。</p></div>}
-          </section><aside className="shopping-aside"><div className="summary-panel"><div className="eyebrow">SHOPPING PROGRESS</div><h3>買い物の進み具合</h3><div className="shopping-progress"><strong>{metrics.shopping.length ? Math.round(data.checked.filter((id) => metrics.shopping.some((i) => i.id === id)).length / metrics.shopping.length * 100) : 0}%</strong><span>チェック済み</span></div><div className="stock-meter large"><div className="stock-fill" style={{ width: `${metrics.shopping.length ? data.checked.filter((id) => metrics.shopping.some((i) => i.id === id)).length / metrics.shopping.length * 100 : 0}%` }} /></div><p>チェックを付けた後は「購入記録」から在庫を増やしましょう。</p></div><button className="btn btn-secondary full-width" onClick={() => setRoute('inventory')}><Plus size={17} /> 商品一覧から追加</button></aside></div></>}
+            {metrics.shopping.length ? <div className="shopping-items">{metrics.shopping.map((item) => { const f = itemForecast(item, data.movements); const checked = data.checked.includes(item.id); const price = purchasePrice(item.id, data.movements); return <div key={item.id} className={`shopping-row ${checked ? 'done' : ''}`}><button className={`shop-checkbox ${checked ? 'checked' : ''}`} onClick={() => toggleChecked(item.id)} aria-label={`${item.name}を${checked ? '未チェック' : 'チェック'}にする`} aria-pressed={checked}>{checked && <Check size={16} />}</button><span className={`tiny-emoji ${categoryTint[item.category]}`}>{categoryIcon[item.category]}</span><div className="shopping-info"><strong>{item.name}</strong><small>{item.buyQuantity ? `購入目安 ${formatNumber(item.buyQuantity)} ${item.unit}` : '購入数量未設定'} · 在庫 {formatNumber(item.quantity)} {item.unit}</small>{price && <small className="price-note">前回 {formatYen(price.last.price)} · 最安記録 {formatNumber(price.best.unitPrice)}円/{item.unit}{price.best.store ? `（${price.best.store}）` : ''}</small>}</div>{f.urgent && <span className="shopping-priority">要補充</span>}<button className="small-outline" onClick={() => setMovementModal({ item, kind: 'purchase' })}>購入記録 <ArrowUpRight size={14} /></button></div> })}</div> : <div className="empty-mini spacious"><CheckCircle2 size={35} /><h3>買い物リストは空です</h3><p>商品一覧から手動で追加したり、補充ラインを設定したりできます。</p></div>}
+          </section><aside className="shopping-aside"><div className="summary-panel"><div className="eyebrow">SHOPPING PROGRESS</div><h3>買い物の進み具合</h3><div className="shopping-progress"><strong>{metrics.shopping.length ? Math.round(data.checked.filter((id) => metrics.shopping.some((i) => i.id === id)).length / metrics.shopping.length * 100) : 0}%</strong><span>チェック済み</span></div><div className="stock-meter large"><div className="stock-fill" style={{ width: `${metrics.shopping.length ? data.checked.filter((id) => metrics.shopping.some((i) => i.id === id)).length / metrics.shopping.length * 100 : 0}%` }} /></div><p>チェックを付けた後は「購入記録」から在庫を増やしましょう。</p>{metrics.priceEstimates.length > 0 && <div className="budget-hint"><span>購入予算の参考額</span><strong>{formatYen(Math.round(metrics.estimatedSpend))}</strong><small>前回単価 × 購入目安を計算。価格記録のある {metrics.priceEstimates.length}/{metrics.shopping.length} 点分のみ（実際の支出とは異なります）</small></div>}</div><button className="btn btn-secondary full-width" onClick={() => setRoute('inventory')}><Plus size={17} /> 商品一覧から追加</button></aside></div></>}
 
         {page === 'history' && <><PageHeading eyebrow="ACTIVITY LOG" title="購入・使用履歴" subtitle="買ったもの、使ったものを振り返って消費ペースを見直せます。" />
           <div className="history-summary"><div className="surface history-stat"><span>直近30日の記録支出</span><strong>{formatYen(metrics.spent)}</strong><small>金額を記録した購入分のみ</small></div><div className="surface history-stat"><span>合計記録件数</span><strong>{data.movements.length}<small> 件</small></strong><small>購入・使用・在庫調整</small></div></div>
           <section className="surface history-panel"><div className="section-heading"><div><h2>アクティビティ</h2><p>日付の新しい順に表示</p></div></div>{recent.length ? <div className="activity-list">{recent.map((m) => { const item = data.items.find((i) => i.id === m.itemId); return <div className="activity-row" key={m.id}><span className={`activity-icon ${m.kind}`} >{m.kind === 'purchase' ? <ArrowUpRight size={18} /> : m.kind === 'consume' ? <ArrowDownRight size={18} /> : <Edit3 size={17} />}</span><div className="activity-title"><strong>{item?.name || '削除済みアイテム'}</strong><small>{labelForMovement(m)}{m.store ? ` · ${m.store}` : ''}</small></div><span className="activity-date">{m.date}</span><div className="activity-quantity"><strong>{m.kind === 'purchase' ? '+' : m.kind === 'consume' ? '-' : m.quantity > 0 ? '+' : ''}{formatNumber(m.quantity)} {item?.unit || ''}</strong>{m.price !== undefined && <small>{formatYen(m.price)}</small>}</div></div> })}</div> : <div className="empty-mini spacious"><Activity size={32} /><p>記録はまだありません。商品の使用・購入を登録してみましょう。</p></div>}</section></>}
 
         {page === 'settings' && <><PageHeading eyebrow="PREFERENCES & DATA" title="データ管理" subtitle="データはこのブラウザ内に保存されます。定期的なバックアップがおすすめです。" />
-          <div className="settings-grid"><section className="surface setting-card"><div className="setting-icon green"><Download size={22} /></div><h2>バックアップを作成</h2><p>商品・在庫・履歴をJSONファイルに保存します。端末変更時の移行にも利用できます。</p><button className="btn btn-primary" onClick={downloadBackup}><Download size={17} /> JSONをダウンロード</button></section><section className="surface setting-card"><div className="setting-icon blue"><FileUp size={22} /></div><h2>バックアップを復元</h2><p>以前保存したJSONを読み込みます。現在のデータは上書きされます。</p><input ref={uploadRef} type="file" accept="application/json,.json" hidden onChange={(e) => { void importBackup(e.target.files?.[0]) }} /><button className="btn btn-secondary" onClick={() => uploadRef.current?.click()}><FileUp size={17} /> JSONを読み込む</button></section></div>
+          <div className="settings-grid"><section className="surface setting-card"><div className="setting-icon green"><Download size={22} /></div><h2>バックアップを作成</h2><p>商品・在庫・履歴をJSONファイルに保存します。端末変更時の移行にも利用できます。</p><button className="btn btn-primary" onClick={downloadBackup}><Download size={17} /> JSONをダウンロード</button></section><section className="surface setting-card"><div className="setting-icon blue"><FileUp size={22} /></div><h2>バックアップを復元</h2><p>v1・v2形式のJSONを読み込めます。現在のデータは上書きされます。</p><input ref={uploadRef} type="file" accept="application/json,.json" hidden onChange={(e) => { void importBackup(e.target.files?.[0]) }} /><button className="btn btn-secondary" onClick={() => uploadRef.current?.click()}><FileUp size={17} /> JSONを読み込む</button></section></div>
           <section className="surface data-note"><h2><CircleHelp size={20} /> データの取り扱いについて</h2><p>このMVPはアカウント・サーバー不要のローカル保存方式です。入力データは現在のブラウザに保存され、別の端末には自動同期されません。プライベートモードやブラウザデータの削除で消える可能性があります。</p><div className="data-actions"><button className="btn btn-secondary" onClick={() => { if (data.items.length && !window.confirm('サンプルデータを読み込むと、現在の管理データが置き換わります。続行しますか？')) return; setData(demoData()); setMessage('サンプルデータを読み込みました') }}><Sparkles size={16} /> サンプルデータを試す</button><button className="danger-link" onClick={() => { if (!window.confirm('全商品・全履歴を完全に削除します。先にバックアップを取りましたか？')) return; if (!window.confirm('本当に全データを削除しますか？ この操作は元に戻せません。')) return; setData(emptyData()); setMessage('全データを削除しました') }}><Trash2 size={16} /> 全データを削除</button></div></section></>}
       </div>
     </main>
-    {itemModal !== undefined && <ItemModal key={itemModal === 'new' ? 'new' : itemModal.id} initial={itemModal === 'new' ? null : itemModal} onClose={() => setItemModal(undefined)} onSave={saveItem} onDelete={deleteItem} />}
-    {movementModal && <MovementModal key={`${movementModal.item.id}-${movementModal.kind}`} item={data.items.find((i) => i.id === movementModal.item.id) || movementModal.item} kind={movementModal.kind} onClose={() => setMovementModal(null)} onSave={saveMovement} />}
+    {itemModal !== undefined && <ItemModal key={itemModal === 'new' ? 'new' : itemModal.id} initial={itemModal === 'new' ? null : itemModal} usedBarcodes={data.items.filter((i) => itemModal === 'new' || i.id !== itemModal.id).map((i) => i.barcode).filter(Boolean)} onClose={() => setItemModal(undefined)} onSave={saveItem} onDelete={deleteItem} />}
+    {movementModal && <MovementModal key={`${movementModal.item.id}-${movementModal.kind}`} item={data.items.find((i) => i.id === movementModal.item.id) || movementModal.item} movements={data.movements} kind={movementModal.kind} onClose={() => setMovementModal(null)} onSave={saveMovement} />}
+    {stocktakeOpen && <StocktakeModal items={data.items} onClose={() => setStocktakeOpen(false)} onSave={saveStocktake} />}
     {message && <div role="status" className="toast"><CheckCircle2 size={18} />{message}<button className="icon-btn" onClick={() => setMessage('')} aria-label="通知を閉じる"><X size={15} /></button></div>}
   </div>
 }
