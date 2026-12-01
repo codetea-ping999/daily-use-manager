@@ -166,17 +166,20 @@ function MovementModal({ item, movements, kind: initialKind, onClose, onSave }: 
 function StocktakeModal({ items, onClose, onSave }: {
   items: Item[]; onClose: () => void; onSave: (quantities: Record<string, number>) => void
 }) {
-  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(items.map((i) => [i.id, String(i.quantity)])))
+  // Only fields the user typed into are kept as drafts. Untouched rows follow the live inventory, so a purchase
+  // recorded in another tab is never overwritten by a stale quantity captured when this dialog opened.
+  const [edits, setEdits] = useState<Record<string, string>>({})
+  const values: Record<string, string> = Object.fromEntries(items.map((i) => [i.id, edits[i.id] ?? String(i.quantity)]))
   const [error, setError] = useState('')
   const changed = items.filter((item) => values[item.id]?.trim() !== '' && Number(values[item.id]) !== item.quantity).length
   return <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
     <form className="modal-panel stocktake-panel" onSubmit={(e) => {
       e.preventDefault()
       if (items.some((i) => values[i.id]?.trim() === '' || !Number.isFinite(Number(values[i.id])) || Number(values[i.id]) < 0)) return setError('数量は0以上の数値で入力してください')
-      onSave(Object.fromEntries(items.map((i) => [i.id, Number(values[i.id])])))
+      onSave(Object.fromEntries(items.filter((i) => i.id in edits).map((i) => [i.id, Number(values[i.id])])))
     }}>
       <div className="modal-head"><div><div className="eyebrow">QUICK STOCKTAKE</div><h2>まとめて棚卸し</h2><p className="muted">実際の数に合わせて、変更分だけ履歴に記録します。</p></div><button type="button" className="icon-btn" onClick={onClose} aria-label="閉じる"><X size={20} /></button></div>
-      <div className="stocktake-list">{items.map((item) => <label key={item.id} className="stocktake-row"><span className={`tiny-emoji ${categoryTint[item.category]}`}>{categoryIcon[item.category]}</span><span className="stocktake-name"><strong>{item.name}</strong><small>{item.location || item.category}</small></span><span className="stocktake-old">現在 {formatNumber(item.quantity)}</span><input aria-label={`${item.name}の棚卸し数量`} type="number" min="0" step="any" required value={values[item.id] ?? ''} onChange={(e) => setValues((old) => ({ ...old, [item.id]: e.target.value }))} /><small>{item.unit}</small></label>)}</div>
+      <div className="stocktake-list">{items.map((item) => <label key={item.id} className="stocktake-row"><span className={`tiny-emoji ${categoryTint[item.category]}`}>{categoryIcon[item.category]}</span><span className="stocktake-name"><strong>{item.name}</strong><small>{item.location || item.category}</small></span><span className="stocktake-old">現在 {formatNumber(item.quantity)}</span><input aria-label={`${item.name}の棚卸し数量`} type="number" min="0" step="any" required value={values[item.id] ?? ''} onChange={(e) => setEdits((old) => ({ ...old, [item.id]: e.target.value }))} /><small>{item.unit}</small></label>)}</div>
       {error && <p role="alert" className="form-error">{error}</p>}
       <div className="modal-footer"><span className="stocktake-count">変更予定：{changed}点</span><span className="push" /><button type="button" className="btn btn-secondary" onClick={onClose}>キャンセル</button><button type="submit" className="btn btn-primary" disabled={!changed}><ClipboardCheck size={16} /> 変更を記録</button></div>
     </form>

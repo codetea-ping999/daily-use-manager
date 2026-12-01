@@ -88,4 +88,25 @@ describe('Daily Use Manager の画面操作', () => {
     fireEvent.click(screen.getByRole('button', { name: '単位ロックを編集' }))
     expect(container.querySelector<HTMLInputElement>('#item-unit')!.disabled).toBe(true)
   })
+
+  it('棚卸し中に別タブで在庫が変わっても、触っていない行は上書きしない', () => {
+    render(<App />)
+    const item = (id: string, name: string, quantity: number) => ({ id, name, category: 'その他', unit: '個', quantity, reorderAt: 1, dailyUse: 0, buyQuantity: 1, location: '', barcode: '', expiryDate: '', memo: '', updatedAt: '2026-11-29' })
+    const publish = (items: ReturnType<typeof item>[]) => act(() => {
+      localStorage.setItem('daily-use-manager:v2', JSON.stringify({ version: 2, items, movements: [], checked: [], planned: [] }))
+      window.dispatchEvent(new StorageEvent('storage', { key: 'daily-use-manager:v2' }))
+    })
+    publish([item('a', '商品A', 2), item('b', '商品B', 5)])
+    fireEvent.click(screen.getByRole('button', { name: '日用品・在庫' }))
+    fireEvent.click(screen.getByRole('button', { name: /まとめて棚卸し/ }))
+    // Another tab records a purchase of A while the dialog is open.
+    publish([item('a', '商品A', 12), item('b', '商品B', 5)])
+    const inputA = screen.getByLabelText('商品Aの棚卸し数量') as HTMLInputElement
+    expect(inputA.value).toBe('12')
+    fireEvent.change(screen.getByLabelText('商品Bの棚卸し数量'), { target: { value: '4' } })
+    fireEvent.click(screen.getByRole('button', { name: /変更を記録/ }))
+    const saved = JSON.parse(localStorage.getItem('daily-use-manager:v2')!)
+    expect(saved.items.find((i: { id: string }) => i.id === 'a').quantity).toBe(12)
+    expect(saved.items.find((i: { id: string }) => i.id === 'b').quantity).toBe(4)
+  })
 })
