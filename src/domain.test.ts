@@ -165,3 +165,13 @@ describe('使い切り周期の学習', () => {
     expect(isProductBarcode('49012A4567894')).toBe(false)
   })
 })
+
+describe('recordMovement の精度', () => {
+  const base = { id: 'x', name: 'x', category: 'その他', unit: 'kg', quantity: 0.1, reorderAt: 0, dailyUse: 0, buyQuantity: 1, location: '', barcode: '', expiryDate: '', memo: '', updatedAt: '2026-01-01' } as const
+  it('小さな数量を丸めで失わない', () => {
+    let item: Item = { ...base }
+    for (let i = 0; i < 10; i++) item = recordMovement(item, 'consume', 0.0015)
+    expect(item.quantity).toBe(0.085)
+    expect(recordMovement({ ...base, quantity: 1 }, 'purchase', 0.0004).quantity).toBe(1.0004)
+  })
+})

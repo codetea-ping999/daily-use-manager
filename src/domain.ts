@@ -125,7 +125,8 @@ export function recordMovement(item: Item, kind: Movement['kind'], amount: numbe
   if (!Number.isFinite(amount) || amount < 0) throw new Error('数量は0以上の数値で入力してください')
   const quantity = kind === 'purchase' ? item.quantity + amount : kind === 'consume' ? item.quantity - amount : amount
   if (quantity < 0) throw new Error('在庫数を超えて使用できません')
-  return { ...item, quantity: Math.round(quantity * 1000) / 1000, updatedAt: todayISO() }
+  // 浮動小数点の誤差だけを除き、入力された小数精度は保つ（小さな数量が丸めで消えないように）
+  return { ...item, quantity: Math.round(quantity * 1e9) / 1e9, updatedAt: todayISO() }
 }
 
 export function expiryStatus(item: Item, today = todayISO()) {

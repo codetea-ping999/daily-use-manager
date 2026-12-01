@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import App from './App'
 
 const change = (container: HTMLElement, id: string, value: string) => {
@@ -52,5 +52,40 @@ describe('Daily Use Manager の画面操作', () => {
     fireEvent.click(screen.getByRole('button', { name: /検索 \/ 登録/ }))
     expect(container.querySelector('#item-name')).toBeNull()
     expect(screen.getByText('スキャンした商品')).toBeTruthy()
+  })
+  it('サンプルを削除すると、サンプル商品に紐づく新しい履歴も消える', () => {
+    const { container } = render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: /サンプル/ }))
+    fireEvent.click(screen.getByRole('button', { name: '日用品・在庫' }))
+    const row = container.querySelector('.item-tile')!
+    fireEvent.click(within(row as HTMLElement).getByRole('button', { name: /の購入を記録/ }))
+    fireEvent.click(screen.getByRole('button', { name: '記録する' }))
+    window.confirm = () => true
+    fireEvent.click(screen.getByRole('button', { name: /サンプルを削除/ }))
+    const stored = JSON.parse(localStorage.getItem('daily-use-manager:v2')!)
+    expect(stored.items).toHaveLength(0)
+    expect(stored.movements).toHaveLength(0)
+  })
+
+  it('別タブで保存された内容を取り込み、古いスナップショットで上書きしない', () => {
+    const { container } = render(<App />)
+    const other = { version: 2, items: [{ id: 'z', name: '他タブの商品', category: 'その他', unit: '個', quantity: 2, reorderAt: 1, dailyUse: 0, buyQuantity: 1, location: '', barcode: '', expiryDate: '', memo: '', updatedAt: '2026-11-29' }], movements: [], checked: [], planned: [] }
+    act(() => {
+      localStorage.setItem('daily-use-manager:v2', JSON.stringify(other))
+      window.dispatchEvent(new StorageEvent('storage', { key: 'daily-use-manager:v2' }))
+    })
+    fireEvent.click(screen.getByRole('button', { name: '日用品・在庫' }))
+    expect(container.textContent).toContain('他タブの商品')
+    expect(JSON.parse(localStorage.getItem('daily-use-manager:v2')!).items).toHaveLength(1)
+  })
+
+  it('在庫がある商品の単位は編集できない', () => {
+    const { container } = render(<App />)
+    fireEvent.click(screen.getAllByRole('button', { name: '商品を追加' })[0])
+    change(container, 'item-name', '単位ロック')
+    fireEvent.click(screen.getByRole('button', { name: '保存する' }))
+    fireEvent.click(screen.getByRole('button', { name: '日用品・在庫' }))
+    fireEvent.click(screen.getByRole('button', { name: '単位ロックを編集' }))
+    expect(container.querySelector<HTMLInputElement>('#item-unit')!.disabled).toBe(true)
   })
 })
