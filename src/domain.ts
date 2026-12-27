@@ -44,7 +44,10 @@ export const STORAGE_KEY = 'daily-use-manager:v2'
 export const LEGACY_STORAGE_KEY = 'daily-use-manager:v1'
 export const emptyData = (): AppData => ({ version: 2, items: [], movements: [], checked: [], planned: [] })
 export const todayISO = () => new Date().toLocaleDateString('sv-SE')
-export const formatNumber = (number: number) => new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 2 }).format(number)
+const formatDecimal = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 2 })
+// 0.1 未満の値を小数 2 桁に丸めると 0.004 が「0」になるため、有効数字 3 桁で表示する
+const formatSmall = new Intl.NumberFormat('ja-JP', { maximumSignificantDigits: 3 })
+export const formatNumber = (number: number) => (number !== 0 && Math.abs(number) < 0.1 ? formatSmall : formatDecimal).format(number)
 export const formatYen = (number: number) => new Intl.NumberFormat('ja-JP', { style: 'currency', currency: 'JPY', maximumFractionDigits: 0 }).format(number)
 export const isProductBarcode = (value: string) => /^(?:\d{8}|\d{12,14})$/.test(value)
 

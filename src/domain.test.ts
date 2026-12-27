@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyStocktake, completedCycles, createMovement, cycleStats, demoData, emptyData, expiryStatus, isProductBarcode, isValidData, itemForecast, migrateData, purchasePrice, recordMovement, usageRate, type Item, type Movement } from './domain'
+import { applyStocktake, completedCycles, createMovement, cycleStats, demoData, emptyData, expiryStatus, formatNumber, isProductBarcode, isValidData, itemForecast, migrateData, purchasePrice, recordMovement, usageRate, type Item, type Movement } from './domain'
 
 const item: Item = {
   id: 'a', name: '洗剤', category: '洗濯・掃除', unit: 'mL', quantity: 350,
@@ -173,5 +173,19 @@ describe('recordMovement の精度', () => {
     for (let i = 0; i < 10; i++) item = recordMovement(item, 'consume', 0.0015)
     expect(item.quantity).toBe(0.085)
     expect(recordMovement({ ...base, quantity: 1 }, 'purchase', 0.0004).quantity).toBe(1.0004)
+  })
+})
+
+describe('数量の表示', () => {
+  it('通常の数量は小数 2 桁までで表示する', () => {
+    expect(formatNumber(0)).toBe('0')
+    expect(formatNumber(1234.5678)).toBe('1,234.57')
+    expect(formatNumber(0.5)).toBe('0.5')
+  })
+
+  it('小さな数量を 0 に丸めない', () => {
+    expect(formatNumber(0.004)).toBe('0.004')
+    expect(formatNumber(-0.0015)).toBe('-0.0015')
+    expect(formatNumber(0.0123456)).toBe('0.0123')
   })
 })
