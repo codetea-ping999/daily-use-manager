@@ -1,6 +1,33 @@
 # Daily Use Manager
 
-日用品の**在庫・消費ペース・購入履歴・買い物リスト**をひとつにまとめる、日本語のパーソナルWebアプリです。まずはサーバーや会員登録なしで試せるMVPとして作成しています。
+See what to buy before you run out. This Japanese-language web app turns household stock counts and usage history into a shopping list.
+
+日用品の在庫と使用履歴から、次の買い物で補充したいものを見つける日本語の Web アプリです。
+
+![Eight coffee filters at one per day reach the two-filter reorder point in six days](stock-flow.svg)
+
+*Original illustration with fictional stock data / 架空の在庫を使った説明図です。*
+
+## Quick start / 最短起動
+
+Use Node.js 22 and npm at the repository root. Open the URL printed by Vite, usually [localhost:5173](http://localhost:5173). No account or camera is needed for manual entry.
+
+Node.js 22 を推奨します。リポジトリ直下で実行し、表示された URL を開きます。手入力なら会員登録もカメラも不要です。
+
+```sh
+npm ci
+npm run dev
+```
+
+## Try one item / 1品で試す
+
+1. **日用品・在庫** — Add coffee filters with 8 left, a reorder point of 2 and daily use of 1. コーヒーフィルターを在庫8枚、補充ライン2枚、1日1枚で登録します。
+2. **買い物リスト** — Look for the filters now. The app suggests items within seven days of the threshold. 補充ラインまであと6日なので、今日の買い物リストに候補として表示されます。
+3. **使った / 買った** — Record one used or a new purchase, then check the updated count. 使用や購入を記録し、在庫の変化を確認します。
+
+**Storage / 保存先** — Data stays in this browser’s localStorage. Export JSON before clearing site data or moving devices. 在庫や履歴はこのブラウザに保存されます。端末間の同期はないため、移行やデータ消去の前に JSON を書き出してください。
+
+**Limits / 制限** — Forecasts are estimates. Completed purchase-to-empty cycles take priority over the initial rate. Camera scanning has not been verified here. 補充日は目安です。使い切り周期の実績があれば初期設定より優先されます。今回は実機でのカメラ読み取りは未確認です。
 
 ## できること
 
@@ -19,16 +46,7 @@
 - JSONバックアップのエクスポート／インポート
 - 日本語対応、スマートフォン・PC両対応、初回向けサンプルデータ
 
-## 起動
-
-Node.js 22以上を推奨します。
-
-```bash
-npm install
-npm run dev
-```
-
-表示されるURL（通常 `http://localhost:5173`）にアクセスしてください。
+## 開発用コマンド
 
 ```bash
 npm test       # 在庫・予測・バックアップ形式のテスト

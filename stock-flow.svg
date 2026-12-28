@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="380" viewBox="0 0 1080 380" font-family="Arial,sans-serif" fill="#153d36"><title>Coffee filter forecast · illustrative example</title>
+<rect x="0" y="0" width="1080" height="380" rx="0" fill="#faf3df"/>
+<text x="44" y="59" font-weight="700" font-size="39" fill="#153d36">Coffee filters</text>
+<text x="45" y="99" font-weight="700" font-size="20" fill="#153d36">8 LEFT    /    1 PER DAY</text>
+<path d="M44 155h59l-12 91h-35Z" fill="#29816a"/>
+<path d="M59 167l7 66" stroke="#fff6d9" stroke-width="2"/>
+<path d="M73 167l0 66" stroke="#fff6d9" stroke-width="2"/>
+<path d="M87 167l-7 66" stroke="#fff6d9" stroke-width="2"/>
+<path d="M109 155h59l-12 91h-35Z" fill="#29816a"/>
+<path d="M124 167l7 66" stroke="#fff6d9" stroke-width="2"/>
+<path d="M138 167l0 66" stroke="#fff6d9" stroke-width="2"/>
+<path d="M152 167l-7 66" stroke="#fff6d9" stroke-width="2"/>
+<path d="M174 155h59l-12 91h-35Z" fill="#29816a"/>
+<path d="M189 167l7 66" stroke="#fff6d9" stroke-width="2"/>
+<path d="M203 167l0 66" stroke="#fff6d9" stroke-width="2"/>
+<path d="M217 167l-7 66" stroke="#fff6d9" stroke-width="2"/>
+<path d="M239 155h59l-12 91h-35Z" fill="#29816a"/>
+<path d="M254 167l7 66" stroke="#fff6d9" stroke-width="2"/>
+<path d="M268 167l0 66" stroke="#fff6d9" stroke-width="2"/>
+<path d="M282 167l-7 66" stroke="#fff6d9" stroke-width="2"/>
+<path d="M304 155h59l-12 91h-35Z" fill="#29816a"/>
+<path d="M319 167l7 66" stroke="#fff6d9" stroke-width="2"/>
+<path d="M333 167l0 66" stroke="#fff6d9" stroke-width="2"/>
+<path d="M347 167l-7 66" stroke="#fff6d9" stroke-width="2"/>
+<path d="M369 155h59l-12 91h-35Z" fill="#29816a"/>
+<path d="M384 167l7 66" stroke="#fff6d9" stroke-width="2"/>
+<path d="M398 167l0 66" stroke="#fff6d9" stroke-width="2"/>
+<path d="M412 167l-7 66" stroke="#fff6d9" stroke-width="2"/>
+<path d="M434 155h59l-12 91h-35Z" fill="#e46a3e"/>
+<path d="M449 167l7 66" stroke="#fff6d9" stroke-width="2"/>
+<path d="M463 167l0 66" stroke="#fff6d9" stroke-width="2"/>
+<path d="M477 167l-7 66" stroke="#fff6d9" stroke-width="2"/>
+<path d="M499 155h59l-12 91h-35Z" fill="#e46a3e"/>
+<path d="M514 167l7 66" stroke="#fff6d9" stroke-width="2"/>
+<path d="M528 167l0 66" stroke="#fff6d9" stroke-width="2"/>
+<path d="M542 167l-7 66" stroke="#fff6d9" stroke-width="2"/>
+<text x="44" y="306" font-weight="700" font-size="28" fill="#153d36">6 to use</text>
+<text x="430" y="306" font-weight="700" font-size="28" fill="#a83f1e">2 left</text>
+<rect x="615" y="0" width="465" height="380" rx="0" fill="#153d36"/>
+<text x="662" y="69" font-weight="700" font-size="23" fill="#a9e6c8">SHOPPING LIST</text>
+<text x="660" y="163" font-weight="700" font-size="72" fill="#fff5db">6 days</text>
+<text x="664" y="207" font-weight="700" font-size="29" fill="#fff5db">to the reorder point</text>
+<rect x="663" y="265" width="32" height="32" rx="7" fill="#ffbc86"/>
+<text x="715" y="292" font-weight="700" font-size="30" fill="#fff5db">Coffee filters</text>
+</svg>
